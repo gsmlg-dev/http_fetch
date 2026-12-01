@@ -444,6 +444,12 @@ Key Usage must permit digital signatures even without a filter. Missing or
 incompatible identities also produce an empty Certificate, as required for
 optional client authentication. No CertificateVerify is sent for an empty chain.
 
+The TLS 1.3 client accepts an empty `signed_certificate_timestamp` request
+(extension 18), which Go's `crypto/tls` includes when requesting a client
+certificate. The client can authenticate without supplying signed certificate
+timestamps. The integration test builds its local peer with the `go` executable
+and exercises both RSA and ECDSA client certificates.
+
 The client Certificate, role-specific CertificateVerify and Finished use exact
 transcript bytes and the existing bounded writer and original connect deadline.
 Large certificates span multiple records. In TLS1.3, connect success means the server was

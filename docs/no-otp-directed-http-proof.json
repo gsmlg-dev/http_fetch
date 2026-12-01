@@ -44,7 +44,7 @@
     "apps/http_web_socket/lib/http/web_socket.ex": "a74a795deecc257d55b40c5f651fe65c4969e93b985ac4e3ce9947f2a722240d",
     "apps/http_pool/lib/http/pool.ex": "a5192c4a31078ec9aabdaa53a470f20fd343513de9f8522217786db27e5ccec3",
     "apps/http_pool/lib/http/pool/telemetry.ex": "bcd3d7b8c9b50eb5d7db8b21290a86885db7f275aabf81357f2b3377ac52d064",
-    "apps/http_pool/lib/http/http2/pool_key.ex": "aa4bf085980d691ea612025e4e1fedcc4ab7bde16ed491d0bf5a0885b6b6ad3c",
+    "apps/http_pool/lib/http/http2/pool_key.ex": "33d88f85973853eb324f64fa01d5e167ad2599fd6138f8cb9d1fc71d1f669bfd",
     "apps/http_runtime/lib/http/runtime/pool.ex": "fddfd221ce34112787bde34bfa5aa72448d8b6df7b6a924187336235c824ecca",
     "apps/http_fetch/lib/http/adapter.ex": "772454274c78cee206f0ff4f7e18576be1ae56fe8302572615b9829bc274858e",
     "apps/http_fetch/lib/http/retry.ex": "93b48d9c9e86303e33c74cc7b0c7cdb612848f64459d0e54f932c7f27b47adc0",
@@ -1460,7 +1460,7 @@
         },
         "apps/http_pool/lib/http/http2/pool_key.ex": {
           "previous_sha256": "9e3148277b4adc219c876f68b673a3da84953a4c956e568d096c760c097a240b",
-          "sha256": "aa4bf085980d691ea612025e4e1fedcc4ab7bde16ed491d0bf5a0885b6b6ad3c"
+          "sha256": "33d88f85973853eb324f64fa01d5e167ad2599fd6138f8cb9d1fc71d1f669bfd"
         },
         "apps/http_runtime/lib/http/runtime/pool.ex": {
           "previous_sha256": "be2279a332664d6b5db55cac73c9a8104054e64420b47718c7e5efa1d57b9052",
@@ -1483,7 +1483,7 @@
       ],
       "active_production_source_census": {
         "files": 268,
-        "sorted_path_sha256_json": "e7cc33b9b1a37e015d6593597edb26ffce3035b00f477dbb999bab735bf11af5",
+        "sorted_path_sha256_json": "34d12bc8b1c3e5718c2ca174b8740e4d672675d3ac2f2e392f6fd5e159502e79",
         "encoding": "UTF-8 json.dumps(path_to_sha256, sort_keys=True), no trailing newline"
       },
       "occurrence_rebindings": [
@@ -3183,6 +3183,16 @@
           "sha256": "a74a795deecc257d55b40c5f651fe65c4969e93b985ac4e3ce9947f2a722240d",
           "change": "Documents the two separate WebSocket size headers and the revised aggregate value bound.",
           "dispatch_review": "No callable producer, dynamic dispatch occurrence or reviewed line binding changes."
+        },
+        {
+          "date": "2026-12-01",
+          "release_version": "1.0.1",
+          "base_source_commit": "547ab07432be88c10b7c328d0b1c9f2a4c5bc704",
+          "input": "apps/http_pool/lib/http/http2/pool_key.ex",
+          "previous_sha256": "aa4bf085980d691ea612025e4e1fedcc4ab7bde16ed491d0bf5a0885b6b6ad3c",
+          "sha256": "33d88f85973853eb324f64fa01d5e167ad2599fd6138f8cb9d1fc71d1f669bfd",
+          "change": "Valid nonempty TLS file path charlists convert to binaries before the HTTP/2 pool key reads file metadata and contents. Equivalent path representations share one file identity (#175).",
+          "dispatch_review": "The new clause makes literal calls to :io_lib.char_list/1, List.to_string/1 and file_identity/2. No reviewed occurrence uses this source. Before and after scans in the same http_pool build context each inspect five BEAMs, retain the same 14 raw findings, and find no dynamic dispatch or OTP SSL import in PoolKey."
         }
       ],
       "removed_occurrences": [

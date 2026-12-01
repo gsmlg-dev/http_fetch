@@ -1,5 +1,23 @@
 # Directed production release audit
 
+## 1.0.1 source census follow-up for Go TLS 1.3 client authentication (2026-12-01)
+
+The #175 fix accepts the empty `signed_certificate_timestamp` extension Go
+sends in its initial TLS 1.3 CertificateRequest and rejects a nonempty payload.
+The request extension does not participate in client identity selection.
+The HTTP/2 pool key converts valid nonempty TLS file path charlists to binaries
+before reading the file metadata and contents, so equivalent paths give the
+same connection identity.
+
+The changed parser clauses use literal data and guards. Before and after scans
+in the same ex_ssl build context each inspect 169 BEAMs and retain the same 21
+raw dispatch findings. The ServerFlight modules have no dynamic dispatch or
+OTP SSL imports. Scans in the same http_pool build context each inspect five
+BEAMs and retain the same 14 raw dispatch findings. PoolKey has no dynamic
+dispatch or OTP SSL imports. The 209 reviewed occurrences keep their source
+line bindings. The updated 268-file source census binds the two changed modules
+for the strict candidate and published release gates.
+
 ## rc.21 source census follow-up for WebSocket handshake metadata (2026-11-23)
 
 The #174 fix adds `x-codex-websocket-max-message-bytes` as a literal name in

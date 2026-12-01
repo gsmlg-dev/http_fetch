@@ -97,9 +97,9 @@ defmodule SSL.Protocol.ServerFlight do
 
   @encrypted_extension_ids [0, 1, 10, 16, 19, 20, 28, 42, 57]
   @certificate_extension_ids [5, 18]
-  # RFC 9846 permits these extensions in CertificateRequest. Unknown extensions
-  # remain opaque, while the known selection constraints are decoded and bounded.
-  @certificate_request_extension_ids [0, 5, 13, 47, 48, 50]
+  # The TLS extension registry permits these extensions in CertificateRequest.
+  # Unknown extensions remain opaque, while selection constraints are decoded and bounded.
+  @certificate_request_extension_ids [0, 5, 13, 18, 47, 48, 50]
   @recognized_extension_ids Enum.uniq(
                               @encrypted_extension_ids ++
                                 @certificate_extension_ids ++
@@ -592,6 +592,9 @@ defmodule SSL.Protocol.ServerFlight do
 
   defp decode_extension(:certificate_request, 13, payload, _config),
     do: decode_signature_algorithms(payload)
+
+  defp decode_extension(:certificate_request, 18, payload, _config) when payload != <<>>,
+    do: {:error, {:malformed_extension, 18, :signed_certificate_timestamp}}
 
   defp decode_extension(:certificate_request, 47, payload, _config),
     do: decode_certificate_authorities(payload)

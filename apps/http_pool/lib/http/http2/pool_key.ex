@@ -200,6 +200,14 @@ defmodule HTTP.HTTP2.PoolKey do
   defp tls_option_identity(:ex_ssl, value, _origin), do: safe_identity(value, :ex_ssl_profile)
   defp tls_option_identity(name, value, _origin), do: safe_identity(value, name)
 
+  defp file_identity([_ | _] = path, name) do
+    if :io_lib.char_list(path) do
+      file_identity(List.to_string(path), name)
+    else
+      {:error, {:invalid_tls_file, name}}
+    end
+  end
+
   defp file_identity(path, name) when is_binary(path) do
     case File.stat(path, time: :posix) do
       {:ok, stat} ->

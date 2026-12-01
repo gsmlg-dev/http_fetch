@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-01
+
+### Fixed
+- **ex_ssl:** TLS 1.3 clients now accept the empty
+  `signed_certificate_timestamp` extension in a server's `CertificateRequest`.
+  This fixes mutual authentication with Go TLS servers when using a client
+  certificate (#175).
+- **http_pool:** HTTP/2 accepts charlist paths for TLS certificate and key
+  files and uses the same pool identity as the equivalent binary paths (#175).
+
 ## [1.0.0] - 2026-11-27
 
 First stable release of the fourteen coordinated packages, based on

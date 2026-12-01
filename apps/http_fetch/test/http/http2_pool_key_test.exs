@@ -62,14 +62,23 @@ defmodule HTTP.HTTP2PoolKeyTest do
 
   @tag :integration
   test "file-backed TLS identity includes file contents" do
-    path = Path.join(System.tmp_dir!(), "http2-pool-key-#{System.unique_integer([:positive])}")
+    path = Path.join(System.tmp_dir!(), "http2-pool-key-証-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm(path) end)
     File.write!(path, "certificate-a")
     options = [ssl: [cacertfile: path]]
     assert {:ok, first} = PoolKey.build(request(options), WireProfile.native_v1(), :h2)
+    charlist_options = [ssl: [cacertfile: String.to_charlist(path)]]
+    assert {:ok, ^first} = PoolKey.build(request(charlist_options), WireProfile.native_v1(), :h2)
     File.write!(path, "certificate-b")
-    assert {:ok, second} = PoolKey.build(request(options), WireProfile.native_v1(), :h2)
+    assert {:ok, second} = PoolKey.build(request(charlist_options), WireProfile.native_v1(), :h2)
     refute first == second
+  end
+
+  test "invalid charlist TLS file paths return an option error" do
+    for path <- [[], [:invalid], [0xD800], [65 | :invalid]] do
+      assert {:error, {:invalid_tls_file, :keyfile}} =
+               PoolKey.build(request(ssl: [keyfile: path]), WireProfile.native_v1(), :h2)
+    end
   end
 
   test "callbacks are never marked reusable" do

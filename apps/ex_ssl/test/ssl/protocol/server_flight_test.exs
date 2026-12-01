@@ -293,6 +293,25 @@ defmodule SSL.Protocol.ServerFlightTest do
              )
   end
 
+  test "preserves the empty OCSP and SCT extensions in a client certificate request" do
+    extensions = extension(5, <<>>) <> extension(18, <<>>) <> extension(13, <<2::16, 0x0804::16>>)
+    request = handshake(13, <<0, byte_size(extensions)::16, extensions::binary>>)
+
+    assert {:ok,
+            %ServerFlight.CertificateRequest{
+              extensions: [{:raw, 5, <<>>}, {:raw, 18, <<>>}, {:signature_algorithms, [0x0804]}],
+              encoded: ^request
+            }, <<>>} = ServerFlight.decode(request, @decode_options)
+  end
+
+  test "rejects a nonempty SCT extension in a client certificate request" do
+    extensions = extension(18, <<0>>) <> extension(13, <<2::16, 0x0804::16>>)
+    request = handshake(13, <<0, byte_size(extensions)::16, extensions::binary>>)
+
+    assert {:error, {:malformed_extension, 18, :signed_certificate_timestamp}} =
+             ServerFlight.decode(request, @decode_options)
+  end
+
   test "validates post-handshake NewSessionTicket and KeyUpdate" do
     early_data = extension(42, <<16_384::32>>)
 
