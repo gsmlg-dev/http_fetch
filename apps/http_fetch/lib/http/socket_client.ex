@@ -2775,7 +2775,7 @@ defmodule HTTP.SocketClient do
   defp validate_client_identity_redirect(request, uri) do
     ssl_options = Keyword.get(request.transport_options, :ssl, [])
 
-    if Enum.any?([:cert, :certfile, :key, :keyfile], &Keyword.has_key?(ssl_options, &1)) and
+    if HTTP.Transport.ExSSL.client_identity_configured?(ssl_options) and
          client_identity_origin(request.url) != client_identity_origin(uri) do
       {:error, :client_identity_cross_origin_redirect}
     else

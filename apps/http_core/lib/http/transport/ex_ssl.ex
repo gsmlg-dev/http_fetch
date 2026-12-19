@@ -3,6 +3,11 @@ defmodule HTTP.Transport.ExSSL do
 
   @behaviour HTTP.Transport
 
+  @doc false
+  @spec client_identity_configured?(term()) :: boolean()
+  def client_identity_configured?(ssl_options),
+    do: SSL.ClientIdentity.configured?(ssl_options)
+
   @impl true
   def connect(host, port, opts, timeout) do
     if HTTP.Transport.AddressFamily.preferred?(opts),

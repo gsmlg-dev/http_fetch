@@ -1155,7 +1155,7 @@ defmodule HTTP.EventSource.Connection do
 
   defp redirect_identity(state, uri) do
     if not same_origin?(state.uri, uri) and
-         Enum.any?([:cert, :certfile, :key, :keyfile], &Keyword.has_key?(state.ssl, &1)),
+         HTTP.Transport.ExSSL.client_identity_configured?(state.ssl),
        do: {:error, :client_identity_cross_origin_redirect},
        else: :ok
   end

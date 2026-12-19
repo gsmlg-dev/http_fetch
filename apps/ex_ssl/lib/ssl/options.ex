@@ -112,7 +112,7 @@ defmodule SSL.Options do
          {:ok, profile} <- profile(options, context),
          {:ok, client_identity} <-
            SSL.ClientIdentity.load(
-             Keyword.take(options, [:cert, :certfile, :key, :keyfile, :password, :certs_keys])
+             Keyword.take(options, SSL.ClientIdentity.option_keys())
            ),
          :ok <- ticket_identity(options, client_identity),
          :ok <- ticket_verification(options) do
