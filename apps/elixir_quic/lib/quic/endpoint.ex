@@ -12,6 +12,8 @@ defmodule Quic.Endpoint do
   alias Quic.IO.{ExternalWriter, GenUDP}
 
   @cid_length 8
+  @pending_source_divisor 16
+  @pending_prefix_divisor 4
   def start_link(opts) do
     case Keyword.get(opts, :cleanup) do
       nil ->
@@ -48,7 +50,7 @@ defmodule Quic.Endpoint do
     max = Keyword.get(opts, :max_connections, 128)
     event_limit = Keyword.get(opts, :event_limit, 128)
 
-    retry = Keyword.get(opts, :retry, false)
+    retry = Keyword.get(opts, :retry, role == :server)
     retry_limit = Keyword.get(opts, :retry_limit, 100)
     retry_ttl = Keyword.get(opts, :retry_ttl, 5_000_000)
 
@@ -368,12 +370,19 @@ defmodule Quic.Endpoint do
   def handle_info({:quic_ready, pid, generation, _metadata}, data) do
     case data.connections[pid] do
       %{generation: ^generation} = entry when data.role == :server ->
-        accepted = handle(entry)
+        entry = Map.put(entry, :pending, false)
+        data = %{data | connections: Map.put(data.connections, pid, entry)}
 
-        if is_pid(data.acceptor) and data.accepts == [],
-          do: send(data.acceptor, {:quic_accept, self()})
+        if Keyword.get(data.opts, :public, false) do
+          accepted = handle(entry)
 
-        {:noreply, %{data | accepts: data.accepts ++ [accepted]}}
+          if is_pid(data.acceptor) and data.accepts == [],
+            do: send(data.acceptor, {:quic_accept, self()})
+
+          {:noreply, %{data | accepts: data.accepts ++ [accepted]}}
+        else
+          {:noreply, data}
+        end
 
       _ ->
         {:noreply, data}
@@ -531,10 +540,15 @@ defmodule Quic.Endpoint do
   defp maybe_admit(%{role: :server} = data, remote, bytes, at) when byte_size(bytes) >= 1200 do
     with {:ok, initial} <- Codec.parse_initial(bytes),
          true <- byte_size(initial.dcid) >= 8 do
-      if map_size(data.connections) >= data.max do
-        %{data | admission_drops: data.admission_drops + 1}
-      else
-        admit_initial(data, remote, initial, bytes, at)
+      cond do
+        map_size(data.connections) >= data.max ->
+          %{data | admission_drops: data.admission_drops + 1}
+
+        not pending_admission_available?(data, remote) ->
+          %{data | admission_drops: data.admission_drops + 1}
+
+        true ->
+          admit_initial(data, remote, initial, bytes, at)
       end
     else
       _ -> data
@@ -622,6 +636,7 @@ defmodule Quic.Endpoint do
            role: data.role,
            address_validated: retry_scid != nil,
            owner: self(),
+           notify_owner_ready: true,
            io: {data.io_module, data.io_writer},
            remote: remote,
            local: data.local,
@@ -663,6 +678,7 @@ defmodule Quic.Endpoint do
       entry = %{
         pid: pid,
         remote: remote,
+        pending: data.role == :server,
         generation: generation,
         monitor: Process.monitor(pid),
         session_partition: get_in(tls_opts, [:resumption, :context]),
@@ -1251,6 +1267,34 @@ defmodule Quic.Endpoint do
   defp close_io(_), do: :ok
 
   defp valid_item_limit?(value), do: is_integer(value) and value in 1..10_000
+
+  defp pending_admission_available?(data, {ip, _port}) when is_tuple(ip) do
+    prefix = source_prefix(ip)
+
+    {source_count, prefix_count} =
+      Enum.reduce(data.connections, {0, 0}, fn
+        {_pid, %{pending: true, remote: {remote_ip, _remote_port}}}, {sources, prefixes} ->
+          {
+            if(remote_ip == ip, do: sources + 1, else: sources),
+            if(source_prefix(remote_ip) == prefix, do: prefixes + 1, else: prefixes)
+          }
+
+        _, counts ->
+          counts
+      end)
+
+    source_count < pending_limit(data.max, @pending_source_divisor) and
+      prefix_count < pending_limit(data.max, @pending_prefix_divisor)
+  end
+
+  defp pending_admission_available?(_data, _remote), do: false
+
+  defp pending_limit(max_connections, divisor),
+    do: max(1, div(max_connections + divisor - 1, divisor))
+
+  defp source_prefix({a, b, c, _d}), do: {:ipv4, a, b, c}
+  defp source_prefix({a, b, c, d, _e, _f, _g, _h}), do: {:ipv6, a, b, c, d}
+  defp source_prefix(address), do: {:other, address}
 
   defp connect_operation(data, ref, signature, request, deadline) do
     {:connect, remote} = request

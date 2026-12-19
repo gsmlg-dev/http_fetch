@@ -13,6 +13,13 @@ defmodule Quic.EndpointTest do
     def abort(state, _), do: state
   end
 
+  defmodule StalledTLS do
+    def new(:server, _), do: {:ok, :server, []}
+    def info(_), do: %{receive_level: :initial}
+    def feed(state, _, _), do: {:ok, state, []}
+    def abort(state, _), do: state
+  end
+
   defmodule LossProxy do
     use GenServer
     def start_link(server, kind), do: GenServer.start_link(__MODULE__, {server, kind})
@@ -91,10 +98,11 @@ defmodule Quic.EndpointTest do
     assert Process.alive?(server)
   end
 
-  test "admission limit bounds connections and handshake timeout reclaims routes" do
+  test "explicit Retry opt-out preserves bounded connection admission" do
     {:ok, server} =
       Endpoint.start_link(
         role: :server,
+        retry: false,
         max_connections: 1,
         handshake_timeout: 300,
         tls: [adapter: RecordedTLS]
@@ -368,9 +376,9 @@ defmodule Quic.EndpointTest do
     end
   end
 
-  test "server Retry validates the address and completes the certificate handshake" do
+  test "server defaults to Retry and completes the certificate handshake" do
     {server_tls, client_tls} = certificate_options()
-    {:ok, server} = Endpoint.start_link(role: :server, retry: true, tls: server_tls)
+    {:ok, server} = Endpoint.start_link(role: :server, tls: server_tls)
 
     {:ok, client} =
       Endpoint.start_link(role: :client, remote: Endpoint.local(server), tls: client_tls)
@@ -394,9 +402,9 @@ defmodule Quic.EndpointTest do
     assert Connection.status(s.pid).parameters_valid
   end
 
-  test "Retry admission allocates no connection before validation and bounds replies" do
+  test "default Retry allocates no connection before validation and bounds replies" do
     {:ok, server} =
-      Endpoint.start_link(role: :server, retry: true, retry_limit: 1, tls: [adapter: RecordedTLS])
+      Endpoint.start_link(role: :server, retry_limit: 1, tls: [adapter: RecordedTLS])
 
     {:ok, socket} = :gen_udp.open(0, [:binary, {:active, false}, {:ip, {127, 0, 0, 1}}])
     {:ok, other} = :gen_udp.open(0, [:binary, {:active, false}, {:ip, {127, 0, 0, 1}}])
@@ -442,6 +450,68 @@ defmodule Quic.EndpointTest do
     assert {:ok, {^ip, ^port, _}} = :gen_udp.recv(socket, 0, 1_000)
     assert [^entry] = Endpoint.connections(server)
     assert %{retry_sent: 1, retry_validated: 1} = Endpoint.stats(server)
+  end
+
+  test "pending quotas reserve capacity across source ports and prefixes" do
+    caller = self()
+
+    {:ok, server} =
+      Endpoint.start_link(
+        role: :server,
+        max_connections: 8,
+        io:
+          {:external, {{127, 0, 0, 1}, 45_000},
+           fn remote, bytes ->
+             send(caller, {:sent, remote, bytes})
+             :ok
+           end},
+        tls: [adapter: StalledTLS]
+      )
+
+    on_exit(fn -> stop(server) end)
+
+    first = {{127, 0, 0, 1}, 45_001}
+    same_source = {{127, 0, 0, 1}, 45_002}
+    same_prefix = {{127, 0, 0, 2}, 45_003}
+    prefix_limited = {{127, 0, 0, 3}, 45_004}
+    at = System.monotonic_time(:microsecond)
+
+    {:ok, first_scheduler, [first_initial]} = client_initial(1)
+    :ok = Endpoint.receive_datagram(server, first, first_initial.bytes, at)
+    assert_receive {:sent, ^first, first_retry}
+
+    {:ok, _, [%{type: :retry, generated: [first_retried]}]} =
+      Quic.HandshakeScheduler.receive_datagram(first_scheduler, first_retry, 0)
+
+    :ok = Endpoint.receive_datagram(server, first, first_retried.bytes, at + 1)
+    assert eventually(fn -> length(Endpoint.connections(server)) == 1 end)
+
+    {:ok, _, [same_source_initial]} = client_initial(2)
+    :ok = Endpoint.receive_datagram(server, same_source, same_source_initial.bytes, at + 2)
+    refute_receive {:sent, ^same_source, _}, 20
+
+    {:ok, prefix_scheduler, [prefix_initial]} = client_initial(3)
+    :ok = Endpoint.receive_datagram(server, same_prefix, prefix_initial.bytes, at + 3)
+    assert_receive {:sent, ^same_prefix, prefix_retry}
+
+    {:ok, _, [%{type: :retry, generated: [prefix_retried]}]} =
+      Quic.HandshakeScheduler.receive_datagram(prefix_scheduler, prefix_retry, 3)
+
+    :ok = Endpoint.receive_datagram(server, same_prefix, prefix_retried.bytes, at + 4)
+    assert eventually(fn -> length(Endpoint.connections(server)) == 2 end)
+
+    {:ok, _, [prefix_limited_initial]} = client_initial(4)
+    :ok = Endpoint.receive_datagram(server, prefix_limited, prefix_limited_initial.bytes, at + 5)
+    refute_receive {:sent, ^prefix_limited, _}, 20
+    assert Endpoint.stats(server).admission_drops == 2
+  end
+
+  defp client_initial(seed) do
+    Quic.HandshakeScheduler.new(:client,
+      dcid: :binary.copy(<<seed>>, 8),
+      scid: :binary.copy(<<seed + 8>>, 8),
+      adapter: RecordedTLS
+    )
   end
 
   defp certificate_options do

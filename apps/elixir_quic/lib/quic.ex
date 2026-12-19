@@ -16,6 +16,13 @@ defmodule Quic do
   Callers can use `ping/2` at a finite cadence below the peer limit. Admission is
   not a peer ACK, and repeated sends without processing peer packets cannot
   postpone local idle expiry indefinitely. No automatic keepalive task is created.
+
+  Server endpoints use source-address-validating QUIC Retry by default before
+  allocating connection state. `retry: false` is an explicit opt-out for
+  deployments with equivalent upstream address validation and must not be used
+  on an untrusted network. Pending server handshakes are also limited per source
+  address and per IPv4 /24 or IPv6 /64 prefix, while ready connections no longer
+  consume those pending quotas.
   """
   alias Quic.{Connection, Endpoint}
   alias Quic.Runtime.{ConnectionHandle, StreamHandle}
