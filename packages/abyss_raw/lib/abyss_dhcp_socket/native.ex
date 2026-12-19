@@ -10,7 +10,10 @@ defmodule AbyssDhcpSocket.Native do
   ## Owner messages
 
   A background poll thread delivers messages to the `owner` pid passed to
-  `open/2`:
+  `open/2`. The socket starts with one receive credit. After consuming a packet
+  message, call `active_once/1` to allow one more DHCP or ARP packet. Repeated
+  calls while already armed do not accumulate credit, and excess traffic stays
+  in bounded kernel buffers or is dropped.
 
   Every message carries the socket (the term `open/2` returned) as its second
   element, so an owner holding several sockets can tell them apart:
@@ -45,6 +48,10 @@ defmodule AbyssDhcpSocket.Native do
 
   @spec send_arp_probe(reference(), :inet.ip4_address()) :: :ok | {:error, term()}
   def send_arp_probe(_socket, _target_ip), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Grant one receive credit after consuming a DHCP or ARP packet message."
+  @spec active_once(reference()) :: :ok | {:error, term()}
+  def active_once(_socket), do: :erlang.nif_error(:nif_not_loaded)
 
   @spec close(reference()) :: :ok
   def close(_socket), do: :erlang.nif_error(:nif_not_loaded)

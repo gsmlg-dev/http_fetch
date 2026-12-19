@@ -1,8 +1,10 @@
 //! # Poll Thread for Async Packet Reception
 //!
 //! A dedicated OS thread monitors the UDP and ARP sockets using `poll(2)`.
-//! When data arrives, it reads the packet and delivers it to the owning Erlang
-//! process via `enif_send()` (through rustler's `OwnedEnv`).
+//! When data arrives and receive credit is available, it reads one packet and
+//! delivers it to the owning Erlang process via `enif_send()` (through
+//! rustler's `OwnedEnv`). The owner must call `active_once/1` after consuming
+//! that message before another packet can be delivered.
 //!
 //! ## Message Format
 //!
@@ -37,12 +39,13 @@
 //!
 //! ## Shutdown Protocol
 //!
-//! The thread also polls a wake pipe. `close/1` (and resource `Drop`) sets
-//! the shutdown flag, writes one byte to the pipe to force `poll(2)` to
-//! return immediately, joins the thread, and only then closes the file
-//! descriptors. The thread checks the flag directly after `poll(2)` returns
-//! and never touches the sockets afterwards, so an fd can never be closed
-//! (and its number reused by the kernel) while the thread is still using it.
+//! The thread also polls a wake pipe. `active_once/1` uses it to apply new
+//! receive credit immediately. `close/1` (and resource `Drop`) sets the
+//! shutdown flag, writes one byte to the pipe to force `poll(2)` to return
+//! immediately, joins the thread, and only then closes the file descriptors.
+//! The thread checks the flag directly after `poll(2)` returns and never
+//! touches the sockets afterwards, so an fd can never be closed (and its
+//! number reused by the kernel) while the thread is still using it.
 
 use crate::DhcpSocketResource;
 use rustler::{Atom, Encoder, LocalPid, NewBinary, OwnedEnv, ResourceArc};
@@ -61,7 +64,7 @@ pub const POLL_TIMEOUT_MS: i32 = 1000;
 
 /// Start the poll thread for the given socket file descriptors.
 ///
-/// `wake_fd` is the read end of the wake pipe used by the shutdown protocol.
+/// `wake_fd` is the read end of the wake pipe used for shutdown and rearming.
 /// Returns the `JoinHandle` for the spawned thread. The caller must set the
 /// `shutdown` flag and write to the wake pipe before joining.
 pub fn start(
@@ -71,9 +74,18 @@ pub fn start(
     owner_pid: LocalPid,
     socket: ResourceArc<DhcpSocketResource>,
     shutdown: Arc<AtomicBool>,
+    receive_credit: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        run(udp_fd, arp_fd, wake_fd, owner_pid, socket, shutdown);
+        run(
+            udp_fd,
+            arp_fd,
+            wake_fd,
+            owner_pid,
+            socket,
+            shutdown,
+            receive_credit,
+        );
     })
 }
 
@@ -94,6 +106,7 @@ fn run(
     owner_pid: LocalPid,
     socket: ResourceArc<DhcpSocketResource>,
     shutdown: Arc<AtomicBool>,
+    receive_credit: Arc<AtomicBool>,
 ) {
     let mut buf = vec![0u8; MAX_PACKET_SIZE];
     let mut msg_env = OwnedEnv::new();
@@ -103,17 +116,19 @@ fn run(
             return;
         }
 
-        // poll(2) ignores entries with a negative fd, so the disabled ARP
-        // slot simply never fires.
+        // Network fds are passive without receive credit. Excess packets stay
+        // in bounded kernel buffers or are dropped instead of reaching the
+        // owner's mailbox. poll(2) ignores a negative fd for disabled ARP.
+        let armed = receive_credit.load(Ordering::SeqCst);
         let mut fds = [
             libc::pollfd {
                 fd: udp_fd,
-                events: libc::POLLIN,
+                events: if armed { libc::POLLIN } else { 0 },
                 revents: 0,
             },
             libc::pollfd {
                 fd: arp_fd.unwrap_or(-1),
-                events: libc::POLLIN,
+                events: if armed { libc::POLLIN } else { 0 },
                 revents: 0,
             },
             libc::pollfd {
@@ -159,9 +174,8 @@ fn run(
             continue; // Loop back to check the shutdown flag.
         }
 
-        // Wake pipe. A byte is only ever written together with shutdown=true
-        // (handled above); drain defensively so a stray byte cannot spin the
-        // loop.
+        // Wake pipe. Shutdown was handled above; otherwise active_once/1 has
+        // granted receive credit. Drain before rebuilding the poll interests.
         if fds[2].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             return; // Wake pipe gone — the resource is being torn down.
         }
@@ -196,6 +210,7 @@ fn run(
                         &mut msg_env,
                         &owner_pid,
                         &socket,
+                        &receive_credit,
                         crate::atoms::dhcp_rx(),
                         &buf[..len],
                     ) {
@@ -235,6 +250,7 @@ fn run(
                             &mut msg_env,
                             &owner_pid,
                             &socket,
+                            &receive_credit,
                             crate::atoms::arp_rx(),
                             &buf[..len],
                         ) {
@@ -284,9 +300,17 @@ fn send_packet(
     env: &mut OwnedEnv,
     owner: &LocalPid,
     socket: &ResourceArc<DhcpSocketResource>,
+    receive_credit: &AtomicBool,
     tag: Atom,
     data: &[u8],
 ) -> bool {
+    // Consume the sole credit before allocating a BEAM binary. Both network
+    // paths use this helper, so simultaneous readiness can enqueue at most one
+    // packet before the owner explicitly rearms reception.
+    if !receive_credit.swap(false, Ordering::SeqCst) {
+        return true;
+    }
+
     env.send_and_clear(owner, |env| {
         let mut bin = NewBinary::new(env, data.len());
         bin.as_mut_slice().copy_from_slice(data);
