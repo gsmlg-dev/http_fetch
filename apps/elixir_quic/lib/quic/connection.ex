@@ -290,6 +290,7 @@ defmodule Quic.Connection do
             local_migration: nil,
             exclusive_io: Keyword.get(opts, :exclusive_io, false),
             owner: owner,
+            notify_owner_ready: Keyword.get(opts, :notify_owner_ready, false),
             writer_monitor: Process.monitor(writer),
             owner_monitor: Process.monitor(owner),
             remote: Keyword.fetch!(opts, :remote),
@@ -2142,8 +2143,10 @@ defmodule Quic.Connection do
   defp notify_ready(data) do
     meta = metadata(data)
 
+    if data.public or data.notify_owner_ready,
+      do: send(data.owner, {:quic_ready, self(), data.generation, meta})
+
     if data.public do
-      send(data.owner, {:quic_ready, self(), data.generation, meta})
       if is_pid(data.consumer), do: send(data.consumer, {:quic_ready, public_handle(data), meta})
     end
 
