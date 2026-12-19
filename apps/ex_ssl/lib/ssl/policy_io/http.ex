@@ -6,34 +6,51 @@ defmodule SSL.PolicyIO.HTTP do
   @header 16_384
   @body 16_777_216
   @slice 65_536
+  @destination_limit 32
 
-  def get(context, url, timeout) do
-    deadline =
-      if context.deadline == :infinity,
-        do: PolicyIO.now() + timeout,
-        else: min(context.deadline, PolicyIO.now() + timeout)
+  @type destination_policy :: %{
+          optional(:allow) => [{String.t(), :inet.port_number(), :inet.ip_address()}],
+          optional(:deny) => [{:inet.ip_address(), 0..128}]
+        }
 
-    fetch(%{context | deadline: deadline}, to_string(url), context)
+  def get(context, url, timeout, destination_policy \\ %{}) do
+    with true <- valid_destination_policy?(destination_policy) do
+      deadline =
+        if context.deadline == :infinity,
+          do: PolicyIO.now() + timeout,
+          else: min(context.deadline, PolicyIO.now() + timeout)
+
+      fetch(%{context | deadline: deadline}, to_string(url), context, destination_policy)
+    else
+      _ -> {:error, :policy_http_failed}
+    end
   catch
     _, _ -> {:error, :policy_http_failed}
   end
 
-  defp fetch(context, url, settlement) when byte_size(url) <= @header do
+  defp fetch(context, url, settlement, destination_policy) when byte_size(url) <= @header do
     with %URI{scheme: "http", host: host, userinfo: nil, fragment: nil} = uri <- URI.parse(url),
          true <- is_binary(host) and byte_size(host) in 1..253,
          {:ok, addresses} <- addresses(host, context.deadline) do
-      candidates(context, uri, addresses, settlement)
+      port = uri.port || 80
+
+      approved =
+        Enum.filter(addresses, fn {_family, address} ->
+          destination_allowed?(host, port, address, destination_policy)
+        end)
+
+      candidates(context, uri, approved, settlement, destination_policy)
     else
       {:error, :policy_capacity} = error -> error
       _ -> {:error, :policy_http_failed}
     end
   end
 
-  defp fetch(_, _, _), do: {:error, :policy_capacity}
+  defp fetch(_, _, _, _), do: {:error, :policy_capacity}
 
-  defp candidates(_, _, [], _), do: {:error, :policy_http_failed}
+  defp candidates(_, _, [], _, _), do: {:error, :policy_http_failed}
 
-  defp candidates(context, uri, [{family, address} | rest], settlement) do
+  defp candidates(context, uri, [{family, address} | rest], settlement, destination_policy) do
     with {:ok, generation, token} <- PolicyIO.call(context, :http),
          :ok <- available(context),
          {:ok, socket} <- :socket.open(family, :stream, :tcp) do
@@ -68,10 +85,15 @@ defmodule SSL.PolicyIO.HTTP do
         :ok ->
           case result do
             {:redirect, location} ->
-              fetch(context, URI.merge(uri, location) |> URI.to_string(), settlement)
+              fetch(
+                context,
+                URI.merge(uri, location) |> URI.to_string(),
+                settlement,
+                destination_policy
+              )
 
             {:error, :policy_http_failed} when rest != [] ->
-              candidates(context, uri, rest, settlement)
+              candidates(context, uri, rest, settlement, destination_policy)
 
             other ->
               other
@@ -85,6 +107,168 @@ defmodule SSL.PolicyIO.HTTP do
       _ -> {:error, :policy_io_unconfirmed}
     end
   end
+
+  @doc false
+  @spec valid_destination_policy?(term()) :: boolean()
+  def valid_destination_policy?(policy) when is_map(policy) and map_size(policy) <= 2 do
+    Enum.all?(Map.keys(policy), &(&1 in [:allow, :deny])) and
+      bounded_all?(Map.get(policy, :allow, []), &valid_exception?/1) and
+      bounded_all?(Map.get(policy, :deny, []), &valid_range?/1)
+  catch
+    _, _ -> false
+  end
+
+  def valid_destination_policy?(_), do: false
+
+  @doc false
+  @spec destination_allowed?(
+          String.t(),
+          :inet.port_number(),
+          :inet.ip_address(),
+          destination_policy()
+        ) :: boolean()
+  def destination_allowed?(host, port, address, policy) do
+    valid_destination_policy?(policy) and valid_host?(host) and valid_port?(port) and
+      valid_address?(address) and
+      not denied_address?(address, policy) and
+      (allowed_exception?(host, port, address, policy) or public_address?(address))
+  catch
+    _, _ -> false
+  end
+
+  @doc false
+  @spec public_address?(term()) :: boolean()
+  def public_address?({_, _, _, _} = address) do
+    if valid_address?(address) do
+      case address do
+        {0, _, _, _} -> false
+        {10, _, _, _} -> false
+        {100, second, _, _} when second in 64..127 -> false
+        {127, _, _, _} -> false
+        {169, 254, _, _} -> false
+        {172, second, _, _} when second in 16..31 -> false
+        {192, 0, 0, _} -> false
+        {192, 0, 2, _} -> false
+        {192, 88, 99, _} -> false
+        {192, 168, _, _} -> false
+        {198, second, _, _} when second in 18..19 -> false
+        {198, 51, 100, _} -> false
+        {203, 0, 113, _} -> false
+        {first, _, _, _} when first in 224..255 -> false
+        _ -> true
+      end
+    else
+      false
+    end
+  end
+
+  def public_address?({0, 0, 0, 0, 0, 0, high, low} = address),
+    do: public_embedded_ipv4?(address, high, low)
+
+  # IPv4-mapped, NAT64 and 6to4 destinations inherit the embedded IPv4 scope.
+  def public_address?({0, 0, 0, 0, 0, 0xFFFF, high, low} = address),
+    do: public_embedded_ipv4?(address, high, low)
+
+  def public_address?({0x64, 0xFF9B, 0, 0, 0, 0, high, low} = address),
+    do: public_embedded_ipv4?(address, high, low)
+
+  def public_address?({0x2002, high, low, _, _, _, _, _} = address),
+    do: public_embedded_ipv4?(address, high, low)
+
+  def public_address?({first, second, _, _, _, _, _, _} = address) do
+    if valid_address?(address) do
+      cond do
+        first not in 0x2000..0x3FFF -> false
+        first == 0x2001 and second in 0..0x01FF -> false
+        first == 0x2001 and second == 0x0DB8 -> false
+        first == 0x3FFF and second in 0..0x0FFF -> false
+        true -> true
+      end
+    else
+      false
+    end
+  end
+
+  def public_address?(_), do: false
+
+  defp bounded_all?(values, predicate) do
+    case Bounded.list(values, @destination_limit) do
+      {:ok, values} -> Enum.all?(values, predicate)
+      _ -> false
+    end
+  end
+
+  defp valid_exception?({host, port, address}) do
+    valid_host?(host) and valid_port?(port) and valid_address?(address)
+  end
+
+  defp valid_exception?(_), do: false
+
+  defp valid_range?({address, prefix}) do
+    valid_address?(address) and is_integer(prefix) and
+      ((tuple_size(address) == 4 and prefix in 0..32) or
+         (tuple_size(address) == 8 and prefix in 0..128))
+  end
+
+  defp valid_range?(_), do: false
+
+  defp valid_address?({a, b, c, d}),
+    do:
+      is_integer(a) and a in 0..255 and is_integer(b) and b in 0..255 and is_integer(c) and
+        c in 0..255 and is_integer(d) and d in 0..255
+
+  defp valid_address?({a, b, c, d, e, f, g, h}),
+    do:
+      is_integer(a) and a in 0..65_535 and is_integer(b) and b in 0..65_535 and
+        is_integer(c) and c in 0..65_535 and is_integer(d) and d in 0..65_535 and
+        is_integer(e) and e in 0..65_535 and is_integer(f) and f in 0..65_535 and
+        is_integer(g) and g in 0..65_535 and is_integer(h) and h in 0..65_535
+
+  defp valid_address?(_), do: false
+
+  defp valid_host?(host) do
+    is_binary(host) and String.valid?(host) and byte_size(host) in 1..253 and
+      not String.contains?(host, ["\r", "\n"])
+  end
+
+  defp valid_port?(port), do: is_integer(port) and port in 1..65_535
+
+  defp allowed_exception?(host, port, address, policy) do
+    Enum.any?(Map.get(policy, :allow, []), fn {allowed_host, allowed_port, allowed_address} ->
+      String.downcase(allowed_host) == String.downcase(host) and allowed_port == port and
+        allowed_address == address
+    end)
+  end
+
+  defp denied_address?(address, policy) do
+    Enum.any?(Map.get(policy, :deny, []), fn {network, prefix} ->
+      prefix_match?(address, network, prefix)
+    end)
+  end
+
+  defp prefix_match?(address, network, prefix) do
+    address = address_bytes(address)
+    network = address_bytes(network)
+
+    if byte_size(address) == byte_size(network) do
+      <<address_prefix::bitstring-size(prefix), _::bitstring>> = address
+      <<network_prefix::bitstring-size(prefix), _::bitstring>> = network
+      address_prefix == network_prefix
+    else
+      false
+    end
+  end
+
+  defp address_bytes({a, b, c, d}), do: <<a, b, c, d>>
+
+  defp address_bytes({a, b, c, d, e, f, g, h}),
+    do: <<a::16, b::16, c::16, d::16, e::16, f::16, g::16, h::16>>
+
+  defp ipv4(high, low),
+    do: {div(high, 256), rem(high, 256), div(low, 256), rem(low, 256)}
+
+  defp public_embedded_ipv4?(address, high, low),
+    do: valid_address?(address) and public_address?(ipv4(high, low))
 
   # Serialize native close with retirement before entering it. A timed-out
   # grant is unknown acceptance, so owner exit is the only safe fallback.

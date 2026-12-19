@@ -83,14 +83,22 @@ defmodule SSL.CRLCache do
   defp names(context, [_ | rest], options), do: names(context, rest, options)
 
   defp fetch_name(context, uri, rest, [{:http, timeout}] = options) do
-    case HTTP.get(context, uri, timeout) do
+    fetch_http(context, uri, rest, options, timeout, %{})
+  end
+
+  defp fetch_name(context, uri, rest, [{:http, {timeout, destination_policy}}] = options) do
+    fetch_http(context, uri, rest, options, timeout, destination_policy)
+  end
+
+  defp fetch_name(context, _uri, rest, options), do: names(context, rest, options)
+
+  defp fetch_http(context, uri, rest, options, timeout, destination_policy) do
+    case HTTP.get(context, uri, timeout, destination_policy) do
       {:ok, bytes} -> Revocation.pem_or_der(bytes)
       {:error, :policy_capacity} -> PolicyIO.fail!(:policy_capacity)
       _ -> names(context, rest, options)
     end
   end
-
-  defp fetch_name(context, _uri, rest, options), do: names(context, rest, options)
 
   defp source({:der, der}) when is_binary(der), do: der_source([der])
   defp source({:der, values}), do: der_source(values)

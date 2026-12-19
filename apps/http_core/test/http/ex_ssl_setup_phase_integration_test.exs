@@ -385,7 +385,12 @@ defmodule HTTP.ExSSLPolicySetupPhaseIntegrationTest do
       end)
 
     %{
-      options: [crl_cache: {:ssl_crl_cache, {:internal, [http: 2_000]}}],
+      options: [
+        crl_cache:
+          {:ssl_crl_cache,
+           {:internal,
+            [http: {2_000, %{allow: [{"127.0.0.1", 18_749, {127, 0, 0, 1}}]}}]}}
+      ],
       roles: 1,
       join: fn -> assert :ok = Task.await(server, 5_000) end,
       stop: fn ->

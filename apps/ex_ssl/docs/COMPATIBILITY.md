@@ -533,6 +533,31 @@ consumer acceptance remain separate open gates.
 | `cert_policy_opts` / `allow_any_ca_purpose` | Rejected; no implicit acceptance of policy overrides |
 
 These names follow the [OTP 29 public option documentation](https://www.erlang.org/docs/29/apps/ssl/ssl.html).
+Built-in CRL HTTP retrieval with `[http: timeout]` resolves and connects only to
+public unicast destinations. Every DNS answer and redirect target is checked
+before its exact resolved address is used. Private CRL infrastructure requires
+an exact host, port and address exception, while deployment-specific public
+ranges can be denied explicitly:
+
+```elixir
+crl_cache:
+  {:ssl_crl_cache,
+   {:internal,
+    [
+      http:
+        {2_000,
+         %{
+           allow: [{"crl.internal", 80, {10, 0, 0, 8}}],
+           deny: [{{93, 184, 216, 0}, 24}]
+         }}
+    ]}}
+```
+
+Destination policies accept at most 32 exact exceptions and 32 IPv4 or IPv6
+CIDR deny ranges. An exception must match all three configured values and binds
+the socket to that approved address, preventing a later DNS answer from widening
+the exception. Explicit deny ranges take precedence over exceptions.
+
 Unsupported policies fail before network I/O, with their values redacted.
 Verification callbacks, partial-chain trust, enabled CRL checks and requested
 stapling force a full certificate handshake and bypass ticket lookup/insertion;
