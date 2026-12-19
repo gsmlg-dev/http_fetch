@@ -25,6 +25,17 @@ defmodule SSL.CertificatePolicyOptionsTest do
           crl_check: true,
           crl_check: :peer,
           crl_cache: {:ssl_crl_cache, {:internal, [http: 1_000]}},
+          crl_cache:
+            {:ssl_crl_cache,
+             {:internal,
+              [
+                http:
+                  {1_000,
+                   %{
+                     allow: [{"crl.internal", 80, {10, 0, 0, 8}}],
+                     deny: [{{93, 184, 216, 0}, 24}]
+                   }}
+              ]}},
           stapling: :staple,
           stapling: %{ocsp_nonce: true},
           stapling: %{}
@@ -55,6 +66,10 @@ defmodule SSL.CertificatePolicyOptionsTest do
           partial_chain: :invalid,
           crl_check: :invalid,
           crl_cache: {:ssl_crl_cache, {:internal, [http: 0]}},
+          crl_cache:
+            {:ssl_crl_cache,
+             {:internal, [http: {1_000, %{allow: [{"crl.internal", 0, {10, 0, 0, 8}}]}}]}},
+          crl_cache: {:ssl_crl_cache, {:internal, [http: {1_000, %{unknown: []}}]}},
           crl_cache: {:ssl_crl_hash_dir, {:internal, [dir: ""]}},
           stapling: %{ocsp_nonce: :invalid},
           stapling: %{ocsp_nonce: false, unknown: true}

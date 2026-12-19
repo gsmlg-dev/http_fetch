@@ -117,6 +117,83 @@ defmodule SSL.PolicyIOBoundsTest do
   end
 end
 
+defmodule SSL.PolicyIOHTTPPolicyTest do
+  use ExUnit.Case, async: true
+  alias SSL.PolicyIO.HTTP
+
+  test "default HTTP destination policy rejects non-public address forms" do
+    for address <- [
+          {0, 0, 0, 0},
+          {10, 0, 0, 1},
+          {100, 64, 0, 1},
+          {127, 0, 0, 1},
+          {169, 254, 169, 254},
+          {172, 16, 0, 1},
+          {192, 168, 0, 1},
+          {198, 18, 0, 1},
+          {224, 0, 0, 1},
+          {0, 0, 0, 0, 0, 0, 0, 1},
+          {0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 1},
+          {0x64, 0xFF9B, 0, 0, 0, 0, 0x0A00, 1},
+          {0x2002, 0x0A00, 1, 0, 0, 0, 0, 1},
+          {0x2001, 0x0DB8, 0, 0, 0, 0, 0, 1},
+          {0xFC00, 0, 0, 0, 0, 0, 0, 1},
+          {0xFE80, 0, 0, 0, 0, 0, 0, 1},
+          {0xFF00, 0, 0, 0, 0, 0, 0, 1}
+        ] do
+      refute HTTP.public_address?(address)
+      refute HTTP.destination_allowed?("crl.example", 80, address, %{})
+    end
+  end
+
+  test "default HTTP destination policy preserves public IPv4 and IPv6" do
+    for address <- [
+          {93, 184, 216, 34},
+          {0, 0, 0, 0, 0, 0xFFFF, 0x5DB8, 0xD822},
+          {0x64, 0xFF9B, 0, 0, 0, 0, 0x5DB8, 0xD822},
+          {0x2002, 0x5DB8, 0xD822, 0, 0, 0, 0, 1},
+          {0x2606, 0x2800, 0x0220, 1, 0x0248, 0x1893, 0x25C8, 0x1946}
+        ] do
+      assert HTTP.public_address?(address)
+      assert HTTP.destination_allowed?("crl.example", 80, address, %{})
+    end
+  end
+
+  test "HTTP destination policy requires exact private exceptions and applies deployment denies" do
+    private = {10, 0, 0, 8}
+    denied_public = {93, 184, 216, 34}
+
+    policy = %{
+      allow: [{"crl.internal", 8080, private}],
+      deny: [{{93, 184, 216, 0}, 24}]
+    }
+
+    assert HTTP.destination_allowed?("CRL.INTERNAL", 8080, private, policy)
+    refute HTTP.destination_allowed?("other.internal", 8080, private, policy)
+    refute HTTP.destination_allowed?("crl.internal", 80, private, policy)
+    refute HTTP.destination_allowed?("crl.internal", 8080, {10, 0, 0, 9}, policy)
+    refute HTTP.destination_allowed?("crl.example", 80, denied_public, policy)
+    assert HTTP.destination_allowed?("crl.example", 80, {93, 184, 217, 34}, policy)
+
+    refute HTTP.destination_allowed?(
+             "crl.internal",
+             8080,
+             private,
+             %{policy | deny: [{{10, 0, 0, 0}, 8}]}
+           )
+  end
+
+  test "HTTP destination policy rejects malformed and oversized rules" do
+    exception = {"crl.internal", 80, {10, 0, 0, 8}}
+    assert HTTP.valid_destination_policy?(%{})
+    assert HTTP.valid_destination_policy?(%{allow: List.duplicate(exception, 32)})
+    refute HTTP.valid_destination_policy?(%{allow: List.duplicate(exception, 33)})
+    refute HTTP.valid_destination_policy?(%{allow: [{"crl.internal", 0, {10, 0, 0, 8}}]})
+    refute HTTP.valid_destination_policy?(%{deny: [{{10, 0, 0, 0}, 33}]})
+    refute HTTP.valid_destination_policy?(%{unknown: []})
+  end
+end
+
 defmodule SSL.PolicyIOHTTPIntegrationTest do
   use ExUnit.Case, async: false
   @moduletag :integration
@@ -149,13 +226,70 @@ defmodule SSL.PolicyIOHTTPIntegrationTest do
       assert {:ok, context} = PolicyIO.install(nil, self(), PolicyIO.now() + 3_000)
 
       try do
-        assert {:error, _} = HTTP.get(context, url(family, port), 100)
+        assert {:error, _} =
+                 HTTP.get(context, url(family, port), 100, destination_policy(family, port))
+
         assert :ok = PolicyIO.finish(context)
         assert :ok = Task.await(server, 1_000)
       after
         if Process.alive?(server.pid), do: Task.shutdown(server, :brutal_kill)
       end
     end
+  end
+
+  test "HTTP rejects a private destination before opening a socket" do
+    {listener, port} = listener(:inet)
+    assert {:ok, context} = PolicyIO.install(nil, self(), PolicyIO.now() + 2_000)
+
+    try do
+      assert {:error, :policy_http_failed} = HTTP.get(context, url(:inet, port), 500)
+      assert {:error, :timeout} = :gen_tcp.accept(listener, 100)
+      assert :ok = PolicyIO.finish(context)
+    after
+      :gen_tcp.close(listener)
+    end
+  end
+
+  test "HTTP redirects reapply the exact destination policy" do
+    {origin, origin_port} = listener(:inet)
+    {target, target_port} = listener(:inet)
+
+    server =
+      Task.async(fn ->
+        try do
+          {:ok, socket} = :gen_tcp.accept(origin, 1_000)
+
+          try do
+            {:ok, _request} = :gen_tcp.recv(socket, 0, 1_000)
+
+            :ok =
+              :gen_tcp.send(
+                socket,
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:#{target_port}/next.crl\r\nContent-Length: 0\r\n\r\n"
+              )
+          after
+            :gen_tcp.close(socket)
+          end
+
+          assert {:error, :timeout} = :gen_tcp.accept(target, 100)
+        after
+          :gen_tcp.close(origin)
+          :gen_tcp.close(target)
+        end
+      end)
+
+    assert {:ok, context} = PolicyIO.install(nil, self(), PolicyIO.now() + 2_000)
+
+    assert {:error, :policy_http_failed} =
+             HTTP.get(
+               context,
+               url(:inet, origin_port),
+               1_000,
+               destination_policy(:inet, origin_port)
+             )
+
+    assert :ok = PolicyIO.finish(context)
+    assert :ok = Task.await(server, 1_000)
   end
 
   for size <- [16_777_215, 16_777_216, 16_777_217] do
@@ -259,7 +393,7 @@ defmodule SSL.PolicyIOHTTPIntegrationTest do
     assert {:ok, context} = PolicyIO.install(nil, self(), PolicyIO.now() + 5_000)
 
     try do
-      result = HTTP.get(context, url(:inet, port), 2_000)
+      result = HTTP.get(context, url(:inet, port), 2_000, destination_policy(:inet, port))
       assert :ok = PolicyIO.finish(context)
       assert :ok = Task.await(server, 2_000)
       result
@@ -277,6 +411,12 @@ defmodule SSL.PolicyIOHTTPIntegrationTest do
 
   defp url(:inet, port), do: "http://127.0.0.1:#{port}/leaf.crl"
   defp url(:inet6, port), do: "http://[::1]:#{port}/leaf.crl"
+
+  defp destination_policy(family, port) do
+    address = if family == :inet, do: {127, 0, 0, 1}, else: {0, 0, 0, 0, 0, 0, 0, 1}
+    host = if family == :inet, do: "127.0.0.1", else: "::1"
+    %{allow: [{host, port, address}]}
+  end
 end
 
 defmodule SSL.PolicyIOMaterialBoundsTest do

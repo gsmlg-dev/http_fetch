@@ -4,6 +4,7 @@ defmodule SSL.Options do
   alias SSL.ClientHello.{Profile, WireProfile}
   alias SSL.PKIX.VerifyFun
   alias SSL.PolicyIO.Bounded
+  alias SSL.PolicyIO.HTTP
 
   @derive {Inspect, only: [:identity]}
   defstruct [
@@ -250,10 +251,22 @@ defmodule SSL.Options do
   defp valid_option?(:crl_cache, {:ssl_crl_hash_dir, {_reference, [{:dir, directory}]}}),
     do: (is_binary(directory) or is_list(directory)) and directory not in ["", []]
 
-  defp valid_option?(:crl_cache, {:ssl_crl_cache, {_reference, options}}),
-    do:
-      options == [] or
-        match?([{:http, timeout}] when is_integer(timeout) and timeout > 0, options)
+  defp valid_option?(:crl_cache, {:ssl_crl_cache, {_reference, options}}) do
+    case options do
+      [] ->
+        true
+
+      [{:http, timeout}] ->
+        is_integer(timeout) and timeout > 0
+
+      [{:http, {timeout, destination_policy}}] ->
+        is_integer(timeout) and timeout > 0 and
+          HTTP.valid_destination_policy?(destination_policy)
+
+      _ ->
+        false
+    end
+  end
 
   defp valid_option?(:crl_cache, {module, {_reference, options}}),
     do: is_atom(module) and module not in [:ssl_crl_cache, :ssl_crl_hash_dir] and is_list(options)

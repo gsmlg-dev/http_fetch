@@ -223,7 +223,10 @@ defmodule SSL.RevocationHTTPIntegrationTest do
 
     peer = RevocationPeer.start(directory, version)
     {:ok, handle, lease} = SSL.Lifecycle.new(controller: self(), deadline: deadline(5_000))
-    http_options = if framing == :disabled, do: [], else: [http: 1_000]
+    http_options =
+      if framing == :disabled,
+        do: [],
+        else: [http: {1_000, %{allow: [{"127.0.0.1", 18_749, {127, 0, 0, 1}}]}}]
 
     options =
       RevocationFixtures.options(directory, version) ++
@@ -2134,7 +2137,16 @@ defmodule SSL.RevocationHTTPBoundaryIntegrationTest do
 
     options =
       RevocationFixtures.options(base, version) ++
-        [crl_check: :peer, crl_cache: {:ssl_crl_cache, {:internal, [http: http_timeout]}}]
+        [
+          crl_check: :peer,
+          crl_cache:
+            {:ssl_crl_cache,
+             {:internal,
+              [
+                http:
+                  {http_timeout, %{allow: [{"127.0.0.1", 18_749, {127, 0, 0, 1}}]}}
+              ]}}
+        ]
 
     {:ok, handle, lease} = SSL.Lifecycle.new(controller: self(), deadline: deadline(10_000))
     started = System.monotonic_time(:millisecond)
@@ -2414,7 +2426,10 @@ defmodule SSL.RevocationHTTPCutoffIntegrationTest do
         [
           crl_check: :peer,
           verify_fun: {verify, nil},
-          crl_cache: {:ssl_crl_cache, {:internal, [http: 8_000]}}
+          crl_cache:
+            {:ssl_crl_cache,
+             {:internal,
+              [http: {8_000, %{allow: [{"127.0.0.1", 18_749, {127, 0, 0, 1}}]}}]}}
         ]
 
     peer = RevocationPeer.start(base, version)
