@@ -2,6 +2,9 @@ defmodule HTTP.ResponseTest do
   use ExUnit.Case
   doctest HTTP.Response
 
+  @certfile Path.expand("../support/fixtures/localhost.pem", __DIR__)
+  @keyfile Path.expand("../support/fixtures/localhost.key", __DIR__)
+
   describe "Response struct" do
     test "create response" do
       response = %HTTP.Response{
@@ -687,6 +690,49 @@ defmodule HTTP.ResponseTest do
       refute Map.has_key?(headers, "proxy-authorization")
       refute Map.has_key?(headers, "cookie")
       assert headers["x-keep"] == "yes"
+    end
+
+    @tag :integration
+    test "307 and 308 cross-origin redirects refuse certs_keys client identities" do
+      for status <- [307, 308] do
+        test_pid = self()
+        marker = make_ref()
+
+        target_url =
+          start_raw_http_server!(fn listen_socket ->
+            {:ok, socket} = :gen_tcp.accept(listen_socket)
+            send(test_pid, {marker, :connected})
+            :gen_tcp.close(socket)
+          end)
+          |> String.replace("http://", "https://", global: false)
+
+        source_url =
+          start_raw_http_server!(fn listen_socket ->
+            {:ok, socket} = :gen_tcp.accept(listen_socket)
+
+            send_raw_response(socket, [
+              "HTTP/1.1 #{status} Redirect\r\n",
+              "Location: ",
+              target_url,
+              "\r\n",
+              "Content-Length: 0\r\n",
+              "Connection: close\r\n",
+              "\r\n"
+            ])
+          end)
+
+        result =
+          source_url
+          |> HTTP.fetch(
+            method: :post,
+            body: "consequential action",
+            ssl: [certs_keys: [%{certfile: @certfile, keyfile: @keyfile}]]
+          )
+          |> HTTP.Promise.await()
+
+        assert {:error, :client_identity_cross_origin_redirect} = result
+        refute_receive {^marker, :connected}, 0
+      end
     end
   end
 

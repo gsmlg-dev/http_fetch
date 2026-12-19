@@ -79,6 +79,25 @@ defmodule HTTP.EventSource.LifecycleTest do
     refute_receive {:peer_request, ^second, _}, 0
   end
 
+  test "cross-origin redirect refuses certs_keys client identities" do
+    {url, first} = peer()
+    {target, second} = peer()
+
+    source =
+      source(url,
+        ssl: [certs_keys: [%{certfile: @certfile, keyfile: @keyfile}]]
+      )
+
+    assert_receive {:peer_request, ^first, _}, 5_000
+    write(first, redirect(target))
+
+    assert_receive {EventSource, ^source, %Error{reason: :client_identity_cross_origin_redirect}},
+                   5_000
+
+    assert EventSource.ready_state(source) == EventSource.closed()
+    refute_receive {:peer_request, ^second, _}, 0
+  end
+
   test "HTTPS redirect refuses a cleartext downgrade" do
     {url, first} = peer(:tls)
     {target, second} = peer()

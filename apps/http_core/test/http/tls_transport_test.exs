@@ -7,6 +7,21 @@ defmodule HTTP.TLSTransportTest do
   @ca Path.join(@fixtures, "localhost-ca.pem")
   @cert Path.join(@fixtures, "localhost.pem")
 
+  test "client identity redirect classification covers every credential source" do
+    assert :certs_keys in SSL.ClientIdentity.option_keys()
+
+    for option <- SSL.ClientIdentity.option_keys() -- [:password] do
+      assert ExSSL.client_identity_configured?([{option, :configured}])
+    end
+
+    refute ExSSL.client_identity_configured?(verify: :verify_peer, cacerts: [])
+    refute ExSSL.client_identity_configured?(password: "unused")
+
+    for malformed <- [nil, %{}, [:not_a_keyword]] do
+      assert ExSSL.client_identity_configured?(malformed)
+    end
+  end
+
   for transport <- [ExSSL] do
     @transport transport
 

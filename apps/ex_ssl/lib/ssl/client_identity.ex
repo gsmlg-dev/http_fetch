@@ -26,6 +26,9 @@ defmodule SSL.ClientIdentity do
   @max_pem_bytes 1_048_576
   @max_key_bytes 1_048_576
   @identity_keys [:cert, :certfile, :key, :keyfile, :password]
+  @identity_options [:certs_keys | @identity_keys]
+  # A password can unlock configured keys but cannot provide an identity by itself.
+  @configured_identity_options (@identity_options -- [:password])
   @max_password_bytes 1_048_576
   @max_password_nodes 2_097_153
   @max_password_depth 64
@@ -36,9 +39,23 @@ defmodule SSL.ClientIdentity do
 
   @type config :: nil | t() | Candidates.t()
 
+  @spec option_keys() :: [atom()]
+  def option_keys, do: @identity_options
+
+  @spec configured?(term()) :: boolean()
+  def configured?(options) when is_list(options) do
+    if Keyword.keyword?(options) do
+      Enum.any?(@configured_identity_options, &Keyword.has_key?(options, &1))
+    else
+      true
+    end
+  end
+
+  def configured?(_options), do: true
+
   @spec load(keyword()) :: {:ok, config()} | {:error, {:options, atom()}}
   def load(options) when is_list(options) do
-    with :ok <- validate_options(options, [:certs_keys | @identity_keys]) do
+    with :ok <- validate_options(options, @identity_options) do
       case Keyword.fetch(options, :certs_keys) do
         {:ok, entries} -> load_candidates(entries, 0, [], 0)
         :error -> load_single(options, false)
