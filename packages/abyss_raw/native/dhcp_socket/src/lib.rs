@@ -31,6 +31,7 @@
 //!   |-- send_broadcast(res, pkt)
 //!   |-- send_unicast(res, ip, pkt)
 //!   |-- send_arp_probe(res, ip)
+//!   |-- active_once(res)                 --> grant one receive credit
 //!   |-- close(res)
 //! ```
 
@@ -99,6 +100,8 @@ struct SocketInner {
     poll_handle: Option<std::thread::JoinHandle<()>>,
     /// Shared shutdown flag for the poll thread.
     shutdown: Arc<AtomicBool>,
+    /// One outstanding receive credit shared by the DHCP and ARP sockets.
+    receive_credit: Arc<AtomicBool>,
     /// Interface MAC address (for ARP probe construction).
     mac: [u8; 6],
 }
@@ -117,15 +120,7 @@ fn teardown(mut inner: SocketInner) {
     // Wake the poll thread immediately (it may otherwise sleep in poll(2)
     // for up to POLL_TIMEOUT_MS). The pipe is nonblocking; a full pipe or
     // already-exited thread makes the write a harmless no-op.
-    let byte = 1u8;
-    // SAFETY: writing one byte to the nonblocking wake pipe.
-    unsafe {
-        libc::write(
-            inner.wake_write,
-            &byte as *const u8 as *const libc::c_void,
-            1,
-        );
-    }
+    wake_poll_thread(inner.wake_write);
 
     // The thread checks the shutdown flag right after poll(2) returns, so
     // this join completes within roughly one loop iteration.
@@ -146,6 +141,19 @@ fn teardown(mut inner: SocketInner) {
         }
         libc::close(inner.wake_read);
         libc::close(inner.wake_write);
+    }
+}
+
+/// Interrupt the poll thread after shutdown or receive rearming.
+fn wake_poll_thread(wake_write: RawFd) {
+    let byte = 1u8;
+    // SAFETY: writing one byte to the nonblocking wake pipe.
+    unsafe {
+        libc::write(
+            wake_write,
+            &byte as *const u8 as *const libc::c_void,
+            1,
+        );
     }
 }
 
@@ -209,6 +217,7 @@ fn open(interface: String, owner_pid: LocalPid) -> Result<ResourceArc<DhcpSocket
     // resource so it can name the socket in every owner message; the inner
     // state is filled in below, before the resource is returned.
     let shutdown = Arc::new(AtomicBool::new(false));
+    let receive_credit = Arc::new(AtomicBool::new(true));
     let resource = ResourceArc::new(DhcpSocketResource {
         inner: Mutex::new(None),
     });
@@ -219,6 +228,7 @@ fn open(interface: String, owner_pid: LocalPid) -> Result<ResourceArc<DhcpSocket
         owner_pid,
         resource.clone(),
         shutdown.clone(),
+        receive_credit.clone(),
     );
 
     let inner = SocketInner {
@@ -229,6 +239,7 @@ fn open(interface: String, owner_pid: LocalPid) -> Result<ResourceArc<DhcpSocket
         wake_write,
         poll_handle: Some(poll_handle),
         shutdown,
+        receive_credit,
         mac,
     };
 
@@ -287,6 +298,26 @@ fn send_arp_probe(
         .ok_or_else(|| Error::Term(Box::new("ARP socket not available".to_string())))?;
     let frame = arp::build_probe(&inner.mac, target_ip);
     arp::send_raw(arp_fd, &inner.interface, &frame).map_err(|e| Error::Term(Box::new(e)))?;
+    Ok(atoms::ok())
+}
+
+/// Grant one receive credit after the owner has consumed a packet message.
+///
+/// The credit is shared by DHCP and ARP reception and does not accumulate:
+/// repeated calls while already armed still permit only one packet delivery.
+/// `open/2` grants the initial credit so existing first-packet behavior is
+/// preserved.
+#[rustler::nif(schedule = "DirtyIo")]
+fn active_once(resource: ResourceArc<DhcpSocketResource>) -> Result<Atom, Error> {
+    let guard = resource.inner.lock().unwrap();
+    let inner = guard
+        .as_ref()
+        .ok_or_else(|| Error::Term(Box::new("socket closed".to_string())))?;
+
+    if !inner.receive_credit.swap(true, Ordering::SeqCst) {
+        wake_poll_thread(inner.wake_write);
+    }
+
     Ok(atoms::ok())
 }
 

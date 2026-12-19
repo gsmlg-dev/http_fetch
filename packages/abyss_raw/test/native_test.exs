@@ -21,6 +21,7 @@ defmodule AbyssDhcpSocket.NativeTest do
           fn -> Native.send_broadcast(make_ref(), <<1>>) end,
           fn -> Native.send_unicast(make_ref(), {127, 0, 0, 1}, <<1>>) end,
           fn -> Native.send_arp_probe(make_ref(), {127, 0, 0, 1}) end,
+          fn -> Native.active_once(make_ref()) end,
           fn -> Native.close(make_ref()) end
         ] do
       assert_raise ArgumentError, call
@@ -44,6 +45,25 @@ defmodule AbyssDhcpSocket.NativeTest do
       {:ok, udp} = :gen_udp.open(0, [:binary])
       :ok = :gen_udp.send(udp, {127, 0, 0, 1}, 68, "dhcp-payload")
       assert_receive {:dhcp_rx, ^socket, "dhcp-payload"}, 2_000
+      :gen_udp.close(udp)
+    end
+
+    test "receive credit permits one packet at a time until rearmed", %{socket: socket} do
+      {:ok, udp} = :gen_udp.open(0, [:binary])
+      :ok = :gen_udp.send(udp, {127, 0, 0, 1}, 68, "first")
+      assert_receive {:dhcp_rx, ^socket, "first"}, 2_000
+
+      :ok = :gen_udp.send(udp, {127, 0, 0, 1}, 68, "second")
+      refute_receive {:dhcp_rx, ^socket, "second"}, 100
+
+      assert :ok = Native.active_once(socket)
+      assert :ok = Native.active_once(socket)
+      assert_receive {:dhcp_rx, ^socket, "second"}, 2_000
+
+      :ok = :gen_udp.send(udp, {127, 0, 0, 1}, 68, "third")
+      refute_receive {:dhcp_rx, ^socket, "third"}, 100
+      assert :ok = Native.active_once(socket)
+      assert_receive {:dhcp_rx, ^socket, "third"}, 2_000
       :gen_udp.close(udp)
     end
 
@@ -71,6 +91,7 @@ defmodule AbyssDhcpSocket.NativeTest do
 
       # The handle stays valid but inert; close/1 on it is still idempotent.
       assert {:error, "socket closed"} = Native.send_broadcast(reopened, <<1>>)
+      assert {:error, "socket closed"} = Native.active_once(reopened)
       assert :ok = Native.close(reopened)
     end
   end
